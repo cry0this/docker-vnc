@@ -24,6 +24,8 @@ services:
       context: ./docker/jsmpeg
       dockerfile: ./Dockerfile
     container_name: jsmpeg
+    environment:
+      - AUDIO_PASSWORD=${VNC_PASSWORD}
 
   websockify:
     build:
@@ -33,9 +35,9 @@ services:
     environment:
       - VNC_PORT=${VNC_PORT}
       - VNC_HOST=${VNC_HOST}
-      
+
   nginx:
-    build: 
+    build:
       context: ./docker/nginx
       dockerfile: ./Dockerfile
     container_name: nginx

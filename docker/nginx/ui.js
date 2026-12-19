@@ -22,6 +22,8 @@ const UI = {
 
     jsplayer: null,
 
+    audioToken: null,
+
     connected: false,
     desktopName: "",
 
@@ -968,29 +970,42 @@ const UI = {
   },
     
     turnOnSound() {
-      UI.jsplayer.play();
+      if (UI.jsplayer != null) {
+        UI.jsplayer.play();
+      }
     },
 
     turnOffSound() {
-      UI.jsplayer.pause();
+      if (UI.jsplayer != null) {
+        UI.jsplayer.pause();
+      }
     },
 
     recreateSound(buffer, latency) {
       if (UI.jsplayer != null) {
         UI.jsplayer.destroy();
+        UI.jsplayer = null;
+      }
+
+      // The audio stream requires a session token obtained after VNC
+      // authentication, otherwise the connection is refused
+      if (UI.audioToken === null) {
+        return;
       }
 
       let audio_url;
       audio_url =  UI.getSetting('encrypt') ? 'wss' : 'ws';
       audio_url += '://' + UI.getSetting('host');
-      audio_url += '/audio';
+      audio_url += '/audio?token=' + UI.audioToken;
 
       UI.jsplayer = new JSMpeg.Player(audio_url, {
-        audio: true, 
-        video: false, 
+        audio: true,
+        video: false,
         progressive: true,
         audioBufferSize: document.getElementById('noVNC_sound_buffer').value*1024, 
-        maxAudioLag: document.getElementById('noVNC_sound_latency').value/1000, 
+        // Resync threshold: how much undecoded backlog jsmpeg tolerates
+        // before dropping it and resyncing playback
+        maxAudioLag: document.getElementById('noVNC_sound_latency').value/1000,
         alutoplay: document.getElementById('noVNC_sound_toggle').val,
         pauseWhenHidden: true
       });
@@ -998,8 +1013,42 @@ const UI = {
     },
 
     changeSoundVolume() {
+      if (UI.jsplayer == null) {
+        return;
+      }
       let volume = document.getElementById('noVNC_sound_volume').value;
       UI.jsplayer.volume = volume/20;
+    },
+
+    // Request a session token for the audio stream using the VNC
+    // password. The token is stored in a cookie so that nginx can
+    // validate access to the /audio stream with auth_request.
+    obtainAudioToken(password) {
+      let url;
+      url = UI.getSetting('encrypt') ? 'https' : 'http';
+      url += '://' + window.location.host + '/auth/token';
+
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: password })
+      }).then((resp) => {
+        if (!resp.ok) {
+          throw new Error('Audio token request failed: ' + resp.status);
+        }
+        return resp.json();
+      }).then((data) => {
+        UI.audioToken = data.token;
+        WebUtil.createCookie('vnc_audio_token', data.token);
+      }).catch((err) => {
+        UI.audioToken = null;
+        Log.Warn("Failed to get audio token: " + err);
+      });
+    },
+
+    clearAudioToken() {
+      UI.audioToken = null;
+      WebUtil.eraseCookie('vnc_audio_token');
     },
 
 /* ------^-------
@@ -1088,6 +1137,10 @@ const UI = {
             password = undefined;
         }
 
+        // Previous session tokens are invalid; a new one is requested
+        // after the password is confirmed by the server
+        UI.clearAudioToken();
+
         UI.hideStatus();
 
         if (!host) {
@@ -1173,7 +1226,9 @@ const UI = {
 
     connectFinished(e) {
 
-	UI.recreateSound();
+        // Fetch an audio session token, then start the sound stream
+        UI.obtainAudioToken(UI.reconnect_password)
+            .then(() => UI.recreateSound());
 
         UI.connected = true;
         UI.inhibit_reconnect = false;
@@ -1196,7 +1251,11 @@ const UI = {
     disconnectFinished(e) {
         const wasConnected = UI.connected;
 
-        UI.jsplayer.destroy();
+        if (UI.jsplayer != null) {
+            UI.jsplayer.destroy();
+            UI.jsplayer = null;
+        }
+        UI.clearAudioToken();
         // This variable is ideally set when disconnection starts, but
         // when the disconnection isn't clean or if it is initiated by
         // the server, we need to do it here as well since
@@ -1270,6 +1329,8 @@ const UI = {
         inputElem.value = "";
         UI.rfb.sendCredentials({ password: password });
         UI.reconnect_password = password;
+        // Clear any stale token; a new one is requested on connect
+        UI.clearAudioToken();
         document.getElementById('noVNC_password_dlg')
             .classList.remove('noVNC_open');
     },
